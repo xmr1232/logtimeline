@@ -1,0 +1,9 @@
+2026-12-19T13:03:09.512+00:00 INFO  request started GET /api/orders id=4821
+2026-12-19T13:03:10.004+00:00 ERROR Unhandled exception while listing orders
+Traceback (most recent call last):
+  File "app/orders.py", line 88, in list_orders
+    rows = db.query("SELECT * FROM orders WHERE created_at > %s", since)
+  File "app/db.py", line 21, in query
+    raise PoolExhausted("all 20 connections busy")
+2026-12-19T13:03:14.220+00:00 INFO  request finished GET /api/orders id=4821 status=500 ms=4708
+2026-12-19T13:03:31.900+00:00 WARN  pool wait time 8.2s (threshold 2s)

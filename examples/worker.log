@@ -1,0 +1,3 @@
+Dec 19 08:03:08 worker[712]: job 5517 started (charge_order)
+Dec 19 08:03:12 worker[712]: job 5517 failed: connection refused db-primary:5432
+Dec 19 08:03:13 worker[712]: retrying job 5517 in 30s

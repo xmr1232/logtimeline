@@ -1,0 +1,2 @@
+# Keep line endings identical on every platform: the tests compare exact output.
+* text=auto eol=lf
