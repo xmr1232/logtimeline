@@ -1,0 +1,3 @@
+{"level":30,"time":1797685388512,"msg":"job 5517 started","jobId":5517}
+{"level":50,"time":1797685392004,"msg":"job 5517 failed","err":{"type":"ECONNREFUSED","port":5432}}
+{"level":30,"time":1797685393220,"msg":"job 5517 retry scheduled","delayMs":30000}

@@ -14,7 +14,7 @@ from . import __version__
 from .errors import LogTimelineError
 from .reader import Entry, FileReport, read_file, reference_time
 from .specs import parse_datetime_arg, parse_duration
-from .timestamps import FORMATS, TimestampFormat, get_format, resolve_zone
+from .timestamps import FORMATS, TimestampFormat, get_format, json_format, resolve_zone
 from .timeline import describe_zone, merge, render_json, render_text
 
 PROG = "logtimeline"
@@ -30,6 +30,11 @@ examples:
 
   # the last two minutes recorded in a file
   logtimeline --last 2m app.log
+
+  # JSON-lines logs (pino, Winston, CloudWatch exports); the time field is
+  # auto-detected, or named explicitly:
+  logtimeline --last 5m events.jsonl
+  logtimeline --json-field logged --last 5m events.jsonl
 
 time zone specs: local, UTC, a fixed offset such as +02:00 or -0500, or an
   IANA name such as Europe/Copenhagen (needs the 'tzdata' package on Windows).
@@ -56,6 +61,7 @@ class Plan:
     last: Optional[timedelta]
     gap: Optional[timedelta]
     time_format: Optional[TimestampFormat]
+    json_field: Optional[str]
     as_json: bool
     show_stats: bool
 
@@ -103,9 +109,13 @@ def build_parser() -> argparse.ArgumentParser:
                         help="mark silence longer than DURATION between entries")
     output.add_argument("--label", action="append", default=[], metavar="NAME=PATH",
                         help="show NAME instead of the file's basename (repeatable)")
+    output.add_argument("--json-field", metavar="FIELD",
+                        help="timestamp field of JSON-lines files, e.g. time, timestamp "
+                             "or asctime (default: auto-detect among the common names)")
     output.add_argument("--time-format", metavar="NAME", default="auto",
-                        choices=["auto"] + [fmt.name for fmt in FORMATS],
-                        help="skip auto-detection and parse every file as NAME")
+                        choices=["auto"] + [fmt.name for fmt in FORMATS] + ["json"],
+                        help="skip auto-detection and parse every file as NAME, "
+                             "or 'json' for JSON-lines")
     return parser
 
 
@@ -199,6 +209,14 @@ def _build_plan(args: argparse.Namespace) -> Plan:
         )
         for path in paths
     ]
+    if args.json_field is not None and not args.json_field.strip():
+        raise LogTimelineError("--json-field: field name must not be empty")
+    if args.time_format == "auto":
+        forced = None
+    elif args.time_format == "json":
+        forced = json_format(args.json_field)
+    else:
+        forced = get_format(args.time_format)
     return Plan(
         sources=sources,
         out_zone=out_zone,
@@ -206,7 +224,8 @@ def _build_plan(args: argparse.Namespace) -> Plan:
         end=end,
         last=last,
         gap=parse_duration(args.gap, "--gap") if args.gap else None,
-        time_format=None if args.time_format == "auto" else get_format(args.time_format),
+        time_format=forced,
+        json_field=args.json_field,
         as_json=args.json,
         show_stats=args.stats,
     )
@@ -234,6 +253,7 @@ def _read_all(plan: Plan) -> Tuple[List[Entry], List[FileReport]]:
             keep=keep,
             order=order,
             time_format=plan.time_format,
+            json_field=plan.json_field,
         )
         reports.append(report)
         if report.time_format is None:

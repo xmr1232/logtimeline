@@ -96,13 +96,15 @@ def read_file(
     order: int,
     time_format: Optional[TimestampFormat] = None,
     sample_size: int = SAMPLE_SIZE,
+    json_field: Optional[str] = None,
 ) -> Tuple[List[Entry], FileReport]:
     """Read one log file into the entries for which ``keep(ts)`` is true.
 
     A line that does not start with the file's timestamp format continues the
     previous entry (stack traces, printed payloads); lines before the first
     timestamp cannot be placed on a timeline and are only counted.
-    ``time_format`` skips auto-detection when given.
+    ``time_format`` skips auto-detection when given; ``json_field`` names the
+    timestamp field of JSON-lines files (default: auto-detect).
     """
     report = FileReport(path=path, label=label)
     entries: List[Entry] = []
@@ -110,7 +112,7 @@ def read_file(
         if time_format is None:
             head = list(itertools.islice(handle, sample_size))
             report.sampled = sum(1 for line in head if line.strip())
-            detected = detect_format(clean_line(line) for line in head)
+            detected = detect_format((clean_line(line) for line in head), json_field=json_field)
             if detected is None:
                 report.unplaced = report.sampled
                 return entries, report

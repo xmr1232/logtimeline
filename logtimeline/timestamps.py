@@ -7,10 +7,11 @@ timestamps that carry their own offset keep it.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Callable, Dict, Iterable, Optional, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .errors import LogTimelineError
@@ -53,6 +54,9 @@ class TimestampFormat:
     name: str
     description: str
     pattern: re.Pattern
+    # Custom parser for formats that are not one regex at the start of the
+    # line (JSON-lines); called as parse_fn(line, default_tz, reference).
+    parse_fn: Optional[Callable[[str, tzinfo, datetime], Optional["Stamp"]]] = None
 
     def match(self, line: str) -> Optional[re.Match]:
         # Indented lines continue the previous entry; they never start one.
@@ -73,6 +77,11 @@ class TimestampFormat:
         ``reference`` (an aware datetime, normally the file's modification
         time) supplies the year for year-less syslog stamps.
         """
+        if self.parse_fn is not None:
+            try:
+                return self.parse_fn(line, default_tz, reference)
+            except (ValueError, KeyError, OverflowError, OSError):
+                return None
         found = self.match(line)
         if found is None:
             return None
@@ -219,22 +228,107 @@ def _to_datetime(
     return naive.replace(tzinfo=offset_zone(groups["tz"]) if groups.get("tz") else default_tz)
 
 
-def detect_format(lines: Iterable[str]) -> Optional[Tuple[TimestampFormat, int, int]]:
+#: JSON fields checked, in order, for a timestamp in a JSON-lines record.
+JSON_KEYS: Tuple[str, ...] = (
+    "time", "timestamp", "@timestamp", "ts", "asctime", "datetime", "date", "epoch", "eventTime",
+)
+#: An epoch value at least this large is milliseconds (1e11 ms is 1973).
+_JSON_EPOCH_MILLIS = 10**11
+
+
+def _json_time(value: object, default_tz: tzinfo) -> Optional[datetime]:
+    """A JSON timestamp value -- epoch seconds/millis or an ISO-8601 string."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            seconds = value / 1000 if abs(value) >= _JSON_EPOCH_MILLIS else value
+            return datetime.fromtimestamp(seconds, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.isdigit():
+        return _json_time(int(text), default_tz)
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text.replace(",", "."))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=default_tz)
+    return parsed
+
+
+def _json_stamp(
+    line: str,
+    default_tz: tzinfo,
+    reference: datetime,
+    field: Optional[str] = None,
+) -> Optional[Stamp]:
+    """The timestamp of a JSON-lines record, or ``None``.
+
+    The record itself is the message, so the returned Stamp bounds nothing
+    (start == end == 0), which ``_message_after`` renders as the whole line.
+    """
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(record, dict):
+        return None
+    for name in (field,) if field else JSON_KEYS:
+        parsed = _json_time(record[name], default_tz) if name in record else None
+        if parsed is not None:
+            return Stamp(parsed, 0, 0)
+    return None
+
+
+def json_format(field: Optional[str] = None) -> TimestampFormat:
+    """A format for JSON-lines logs, such as pino, Winston or CloudWatch exports.
+
+    Without ``field`` the timestamp field is recognised per record among the
+    common names in ``JSON_KEYS``.
+    """
+    return TimestampFormat(
+        "json" if field is None else f"json:{field}",
+        "one JSON object per line; timestamp from "
+        + (f'the "{field}" field' if field else "a recognised time field"),
+        re.compile(r"\{"),
+        parse_fn=lambda line, tz, ref, field=field: _json_stamp(line, tz, ref, field),
+    )
+
+
+def detect_format(
+    lines: Iterable[str], json_field: Optional[str] = None
+) -> Optional[Tuple[TimestampFormat, int, int]]:
     """Pick the format that matches the most of ``lines``.
 
     Returns ``(format, matching lines, non-empty lines seen)``, or ``None``
-    when no format matches anything.
+    when no format matches anything.  JSON-lines records (a line that parses
+    as an object carrying a timestamp) count as one more candidate format and
+    win when they outnumber every regex format.
     """
     hits = [0] * len(FORMATS)
+    json_hits = 0
     sampled = 0
+    now = datetime.now(timezone.utc)
     for line in lines:
         if not line.strip():
             continue
         sampled += 1
+        if line[0] == "{":
+            if _json_stamp(line, timezone.utc, now, json_field) is not None:
+                json_hits += 1
+                continue  # a "{" line cannot also match a line-start regex
         for index, fmt in enumerate(FORMATS):
             if fmt.match(line):
                 hits[index] += 1
     best = max(range(len(FORMATS)), key=lambda index: hits[index])
+    if json_hits > hits[best]:
+        return json_format(json_field), json_hits, sampled
     if hits[best] == 0:
         return None
     return FORMATS[best], hits[best], sampled
